@@ -89,11 +89,15 @@ def train(tmp_path: Path, env: dict, n_pairs: int = 12, **settings) -> subproces
     return _run([sys.executable, "train.py"], env=run_env)
 
 
-def registered(run_dir: Path) -> Path:
+def registered_record(run_dir: Path) -> dict:
     records = [json.loads(line) for line in (run_dir / "checkpoints.jsonl").read_text().splitlines() if line.strip()]
     live = [r for r in records if (run_dir / r["path"]).is_dir() and any((run_dir / r["path"]).iterdir())]
     assert len(live) == 1, "exactly one checkpoint is registered"
-    return run_dir / live[0]["path"]
+    return live[0]
+
+
+def registered(run_dir: Path) -> Path:
+    return run_dir / registered_record(run_dir)["path"]
 
 
 def test_config_defaults_match_the_declared_defaults():
@@ -103,14 +107,19 @@ def test_config_defaults_match_the_declared_defaults():
     assert {k: v["default"] for k, v in hyperparameters.items()} == train_module.DEFAULTS
 
 
-@pytest.mark.parametrize(("scored", "expect_how", "expect_file", "expect_step"), [
-    # validations at epochs 2, 4, 6 (steps 6, 12, 18) score 0.40, 0.90, 0.50
-    ("5", "last-fallback", "ema epoch=6-step=18", 18),   # too few validation complexes: the selector ships the last
-    ("100", "best", "ema epoch=4-step=12", 12),          # clear winner over the last with 100 complexes: the best EMA ships
+@pytest.mark.parametrize(("scored", "scores", "extra", "expect_how", "expect_file", "expect_step", "expect_score"), [
+    # validations at epochs 2, 4, 6 (steps 6, 12, 18) score `scores`
+    # too few validation complexes: the selector ships the last
+    ("5", "0.40,0.90,0.50", {}, "last-fallback", "ema epoch=6-step=18", 18, 0.50),
+    # clear winner over the last with 100 complexes: the best EMA ships
+    ("100", "0.40,0.90,0.50", {}, "best", "ema epoch=4-step=12", 12, 0.90),
+    # the final validation (step 18, score 0.50) saved nothing, so last holds the step-12 weights: it carries THEIR score
+    ("5", "0.40,0.60,0.50", {"FAKE_FLOWR_FINAL_NOT_SAVED": "1"}, "last-fallback", "ema epoch=4-step=12", 12, 0.60),
 ])
-def test_training_registers_the_selectors_checkpoint_and_reports(tmp_path, env, scored, expect_how, expect_file, expect_step):
-    scores = "0.40,0.90,0.50"
-    done = train(tmp_path, {**env, "FAKE_FLOWR_VAL_SCORED": scored, "FAKE_FLOWR_SCORES": scores}, finetuneMode="lora")
+def test_training_registers_the_selectors_checkpoint_and_reports(
+        tmp_path, env, scored, scores, extra, expect_how, expect_file, expect_step, expect_score):
+    done = train(tmp_path, {**env, "FAKE_FLOWR_VAL_SCORED": scored, "FAKE_FLOWR_SCORES": scores, **extra},
+                 finetuneMode="lora")
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
     run_dir = tmp_path / "run"
     check = _run([sys.executable, "dev/check_conformance.py", str(run_dir), "--objective", "val/pb_validity:max",
@@ -127,12 +136,34 @@ def test_training_registers_the_selectors_checkpoint_and_reports(tmp_path, env, 
     assert {"train/loss", "train/coord_loss", "train/lr", "val/pb_validity", "val/sa", "epoch"} <= names
     assert any(r.get("step") == expect_step and "val/pb_validity" in r for r in metrics), \
         "the registered step carries the validation score"
+    record = registered_record(run_dir)
+    assert record["step"] == expect_step, "the model is registered at the step its weights were saved"
+    assert record["metrics"]["val/pb_validity"] == pytest.approx(expect_score), "...with the score of THOSE weights"
     roles = {json.loads(line)["role"]: json.loads(line)["rows"] for line in (run_dir / "datasets.jsonl").read_text().splitlines()}
     assert roles == {"train": 11, "validation": 1}
 
-    record = json.loads(Path(env["FAKE_FLOWR_RECORD"]).read_text())
-    assert "--lora_finetuning" in record and record[record.index("--lora_rank") + 1] == "16"
-    assert record[record.index("--run_name") + 1] == "user-finetune"
+    argv = json.loads(Path(env["FAKE_FLOWR_RECORD"]).read_text())
+    assert "--lora_finetuning" in argv and argv[argv.index("--lora_rank") + 1] == "16"
+    assert argv[argv.index("--run_name") + 1] == "user-finetune"
+
+
+def test_datasets_list_only_the_complexes_that_survive_preprocessing(tmp_path, env):
+    """flowr skips a complex whose preprocessing returns None or raises and trains on the rest, so the datasets the run
+    reports (a fingerprint and a count of the rows) must leave it out. 25 pairs: val = cpx23, cpx24; one of each skip in
+    train (cpx03 None, cpx05 raises) and one in val (cpx24)."""
+    skips = {"FAKE_FLOWR_SKIP_NONE": "cpx03,cpx24", "FAKE_FLOWR_SKIP_RAISE": "cpx05"}
+    done = train(tmp_path, {**env, **skips}, n_pairs=25)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    roles = {json.loads(line)["role"]: json.loads(line)["rows"]
+             for line in (tmp_path / "run" / "datasets.jsonl").read_text().splitlines()}
+    assert roles == {"train": 23 - 2, "validation": 2 - 1}
+    assert "2 of 23 train complexes were skipped" in done.stdout
+
+    import train as train_module
+
+    kept = [f"cpx{i:02d}" for i in range(23) if i not in (3, 5)]
+    split_dir = tmp_path / "work" / "data" / "train"
+    assert train_module._preprocessed(split_dir, [f"cpx{i:02d}" for i in range(23)], "train") == kept
 
 
 def test_full_finetune_has_no_lora_flags_and_pairs_are_checked(tmp_path, env):

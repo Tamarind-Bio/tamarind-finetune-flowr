@@ -23,7 +23,7 @@ unzip with a traversal check, hydrogens stripped from the proteins, a determinis
 | Setting | Type | Default | Range | Meaning |
 |---|---|---|---|---|
 | `finetuneMode` | choice | `lora` | `lora`, `base` | LoRA adapter, or a full finetune of the ligand decoder and pocket encoder. |
-| `epochs` | int | 30 | 1 to 500 | Validation runs every 2 epochs, so with 1 epoch it never runs. |
+| `epochs` | int | 30 | 1 to 500 | Validation, and the checkpoint it saves, runs every 2 epochs: with an odd count the last epoch is not in the shipped model (as in the built-in tool), and with 1 epoch no validation runs, so the model has no `val/pb_validity`. |
 | `lr` | float | 0.0001 | | Initial learning rate (exponential schedule, gamma 0.995). |
 | `batchCost` | int | 4 | 1 to 32 | Per-batch cost budget. |
 | `loraRank` | int | 16 | 1 to 128 | LoRA rank (lora mode). |
@@ -42,13 +42,13 @@ and `epoch`. Native metric names, with dashes written as underscores.
 ligands that pass PoseBusters, which measures physical plausibility, not the finetuning objective (the likelihood and
 affinity the model trains on). There is no validation loss and no affinity metric among the validation metrics. The
 validation set is the last 10% of the files by name, a single complex below 20 pairs, so the score is noisy and small
-datasets are not comparable between runs; the split is deterministic, and the two sets are recorded with `tm.log_dataset`.
+datasets are not comparable between runs; the split is deterministic, and the two sets are recorded with `tm.log_dataset`, without any complex that preprocessing skipped (upstream drops one it cannot process and trains on the rest).
 
 Checkpoint: **one**, chosen at the end by the built-in tool's conservative selector (`flowr_select_checkpoint.py`): the last EMA
 checkpoint, unless the best one beats it by at least 2 standard errors over at least 20 validation complexes. Because the
 validation set has `pairs // 10` complexes, that needs **at least 200 pairs**; below that the last checkpoint always ships
 (the selector says why on stderr). The platform's own "best checkpoint by objective" is not used, since it would pick the
-highest of a few noisy validations. The registered model is labelled with the metrics logged at its step.
+highest of a few noisy validations. The registered model is labelled with the metrics logged at the step its weights were saved at (for `last` that is the last save, which is not always the final validation).
 
 ## Serving the model
 

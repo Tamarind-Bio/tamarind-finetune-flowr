@@ -150,6 +150,20 @@ def _dataset_rows(directory: Path, names: list[str]) -> list[str]:
     return rows
 
 
+def _preprocessed(split_dir: Path, names: list[str], role: str) -> list[str]:
+    """`names` without the complexes that preprocessing skipped (the stems flowr_prep.preprocess recorded as built)."""
+    built = flowr_prep.built_stems(split_dir)
+    if built is None:  # cannot happen after a successful preprocess; do not end the run over provenance
+        print(f"=== [flowr-finetune] no record of which {role} complexes were preprocessed; logging all of them ===",
+              file=sys.stderr, flush=True)
+        return names
+    kept = [name for name in names if name in built]
+    if len(kept) < len(names):
+        print(f"=== [flowr-finetune] {len(names) - len(kept)} of {len(names)} {role} complexes were skipped in "
+              f"preprocessing and are not part of the {role} dataset ===", flush=True)
+    return kept
+
+
 def metrics_at(step: int | None) -> dict[str, float]:
     """Every numeric value logged at `step` (later lines win): what the registered model is labelled with."""
     path = metrics_file()
@@ -166,18 +180,19 @@ def metrics_at(step: int | None) -> dict[str, float]:
     return found
 
 
-def checkpoint_step(path: str, how: str, verdict: dict | None) -> int | None:
-    """The training step the chosen checkpoint was written at: from its name for a best checkpoint, else from the
-    recorded final validation (what last.ckpt holds) or the callback's last save."""
-    if how == "best":
-        order = selector._order(path)
-        return order[1] if order else None
-    verdict = verdict or {}
-    final = verdict.get("final_validation")
-    if isinstance(final, dict) and isinstance(final.get("step"), int):
-        return final["step"]
-    saved = verdict.get("last_saved_step")
-    return saved if isinstance(saved, int) else None
+def checkpoint_step(path: str, verdict: dict | None) -> int | None:
+    """The training step the chosen checkpoint was saved at, which is where its validation metrics were logged.
+
+    A top-k file says so in its own name (`epoch=E-step=S`). last.ckpt and last-EMA.ckpt hold the callback's most recent
+    save, `last_saved_step` in the verdict: the final validation's step only when that validation saved. In Lightning 2.6.0
+    a validation that does not enter the top-k saves nothing, so after more than 20 validations (or on an odd epoch count,
+    where training ends after the last validation) the final validation's step names a checkpoint that is NOT the one
+    shipped, and its score would be attached to the wrong weights. None when the verdict does not say."""
+    order = selector._order(path)
+    if order:
+        return order[1]
+    saved = (verdict or {}).get("last_saved_step")
+    return saved if isinstance(saved, int) and not isinstance(saved, bool) else None
 
 
 def run(hp: dict) -> None:
@@ -217,9 +232,12 @@ def run(hp: dict) -> None:
     shutil.copy(data_dir / "val.smol", data_dir / "test.smol")
     flowr_prep.data_statistics(data_dir)
 
-    # Datasets: the exact files each split was written from.
-    tm_track.log_dataset_safe(_dataset_rows(data_dir / "train", train_names), "train", name="train complexes")
-    tm_track.log_dataset_safe(_dataset_rows(data_dir / "val", val_names), "validation",
+    # Datasets: the exact files each split was written from, for the complexes that survived preprocessing (flowr skips
+    # one it cannot process and trains on the rest, so the .smol files hold fewer than were split).
+    train_kept = _preprocessed(data_dir / "train", train_names, "train")
+    val_kept = _preprocessed(data_dir / "val", val_names, "validation")
+    tm_track.log_dataset_safe(_dataset_rows(data_dir / "train", train_kept), "train", name="train complexes")
+    tm_track.log_dataset_safe(_dataset_rows(data_dir / "val", val_kept), "validation",
                               name="validation complexes (last by name)")
 
     log = work / "finetune.log"
@@ -235,7 +253,7 @@ def run(hp: dict) -> None:
     if not path or not Path(path).is_file():
         raise RuntimeError(f"flowr.finetune finished without saving a .ckpt under {save_dir}")
     verdict, _ = selector._read_verdict(str(save_dir))
-    step = checkpoint_step(path, how, verdict)
+    step = checkpoint_step(path, verdict)
     metrics = metrics_at(step)
     meta = {"tool": TOOL, "format": 1, "baseModel": "flowr", "finetuneMode": str(hp["finetuneMode"]), "epochs": int(hp["epochs"]),
             "lr": float(hp["lr"]), "batchCost": int(hp["batchCost"]), "loraRank": int(hp["loraRank"]),

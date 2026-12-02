@@ -40,7 +40,11 @@ def main(argv):
     flowr_tracking.attach(trainer, args)
     scored = int(os.environ.get("FAKE_FLOWR_VAL_SCORED", "5"))
     scores = [float(x) for x in os.environ.get("FAKE_FLOWR_SCORES", "0.40,0.90,0.50,0.55").split(",")]
-    best_k, final = {}, None
+    best_k, final, last_saved = {}, None, None
+    # Lightning 2.6.0 saves nothing at a validation that does not enter the top-k, so last.ckpt then holds an earlier
+    # validation's weights (and `last_saved_step` says which) while the final validation's score is a different one.
+    skip_final_save = bool(os.environ.get("FAKE_FLOWR_FINAL_NOT_SAVED"))
+    last_validated_epoch = (int(args.epochs) // 2) * 2
     step = 0
     for epoch in range(1, int(args.epochs) + 1):
         for _ in range(3):
@@ -54,18 +58,21 @@ def main(argv):
             trainer.callback_metrics = {"val-pb-validity": score, "val-sa": 0.7, "train-loss": 0.1}
             for cb in trainer.callbacks:
                 cb.on_validation_end(trainer, None)
+            final = {"epoch": epoch, "step": step, "score": score}
+            if skip_final_save and epoch == last_validated_epoch:
+                continue
             name = f"epoch={epoch}-step={step}"
             (save / f"{name}.ckpt").write_text(f"raw {name}")
             (save / f"{name}-EMA.ckpt").write_text(f"ema {name}")
             best_k[str(save / f"{name}.ckpt")] = score
-            final = {"epoch": epoch, "step": step, "score": score}
             (save / "last.ckpt").write_text(f"raw {name}")
             (save / "last-EMA.ckpt").write_text(f"ema {name}")
+            last_saved = step
     best_path = max(best_k, key=best_k.get) if best_k else ""
     (save / "tamarind_best_checkpoint.json").write_text(json.dumps({
         "best_model_path": best_path, "best_model_score": best_k.get(best_path), "monitor": "val-pb-validity",
         "mode": "max", "last_model_path": str(save / "last.ckpt"), "best_k_models": best_k, "val_scored": scored,
-        "final_validation": final, "last_saved_step": final["step"] if final else None}))
+        "final_validation": final, "last_saved_step": last_saved}))
     print("Training complete.")
     return 0
 

@@ -13,6 +13,7 @@ from /opt/flowr_root with PYTHONPATH set, as the wrapper did).
 from __future__ import annotations
 
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -21,6 +22,8 @@ import zipfile
 from pathlib import Path
 
 FLOWR_ROOT = os.environ.get("FLOWR_ROOT", "/opt/flowr_root")
+#: Written by `preprocess` into the split's directory (flowr never reads it): the stems that went into the .smol.
+BUILT_FILENAME = "preprocessed_stems.json"
 
 
 class FlowrInputError(ValueError):
@@ -254,6 +257,7 @@ def preprocess(split_dir: str | Path, save_dir: str | Path, split: str, cutoff: 
 
     split_dir, save_dir = Path(split_dir), Path(save_dir)
     systems = []
+    built: list[str] = []
     for txt in sorted(split_dir.glob("*.txt")):
         stem = txt.stem
         pdb, sdf = split_dir / f"{stem}.pdb", split_dir / f"{stem}.sdf"
@@ -269,6 +273,7 @@ def preprocess(split_dir: str | Path, save_dir: str | Path, split: str, cutoff: 
                 compute_interactions=False, affinity={}, split=split)
             if system is not None:
                 systems.append(system)
+                built.append(stem)
         except Exception as exc:  # noqa: BLE001 - one bad complex must not end the run
             print(f"skip {stem}: {type(exc).__name__}: {exc}", file=sys.stderr)
     if not systems:
@@ -278,6 +283,16 @@ def preprocess(split_dir: str | Path, save_dir: str | Path, split: str, cutoff: 
         save_path = str(save_dir)
 
     save_systems_(_Args(), systems, split)
+    # Which complexes the .smol holds (the ones skipped above are not in it): the run's dataset records read this.
+    (split_dir / BUILT_FILENAME).write_text(json.dumps(built))
+
+
+def built_stems(split_dir: str | Path) -> set[str] | None:
+    """The stems `preprocess` built into the split's .smol, or None when it left no record."""
+    try:
+        return set(json.loads((Path(split_dir) / BUILT_FILENAME).read_text()))
+    except (OSError, ValueError):
+        return None
 
 
 def data_statistics(data_dir: str | Path) -> None:
