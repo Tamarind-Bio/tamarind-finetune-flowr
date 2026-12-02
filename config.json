@@ -1,0 +1,400 @@
+{
+  "displayName": "FLOWR.root Finetuning + LoRA",
+  "description": "Finetune FLOWR.root, a flow-matching generator of 3D ligands for a protein pocket with a binding-affinity head, on your own protein-ligand complexes (LoRA adapter or full finetune), then generate or score ligands with the finetuned checkpoint.",
+  "gpuType": "L40S",
+  "memory": "48Gi",
+  "cpu": 4,
+  "homeDiskGi": 50,
+  "inputs": [
+    {
+      "name": "trainingDataFile",
+      "displayName": "Training Data (zip)",
+      "type": "file",
+      "extension": [
+        "zip"
+      ],
+      "required": true,
+      "descr": "Zip of paired protein .pdb and ligand .sdf files with matching names (e.g. 1abc.pdb + 1abc.sdf). At least 4 pairs are needed; the last 10% by file name (at least one) validate. Affinity labels are read from SDF tags (pic50/pki/pkd/pec50) or an optional metadata.csv."
+    },
+    {
+      "name": "metadataFile",
+      "displayName": "Affinity metadata (optional)",
+      "type": "file",
+      "extension": [
+        "csv"
+      ],
+      "descr": "Optional CSV with per-complex affinity labels (columns: system_id + pic50/pki/pkd/pec50). Overrides SDF tag values. Omit if your SDFs already carry the labels as tags."
+    }
+  ],
+  "finetune": {
+    "entrypoint": "train.py:main",
+    "timeoutHours": 24,
+    "hyperparameters": {
+      "finetuneMode": {
+        "type": "string",
+        "default": "lora",
+        "options": [
+          "lora",
+          "base"
+        ],
+        "displayName": "Training Mode",
+        "description": "lora: parameter-efficient LoRA adapter, faster convergence on small datasets (default). base: full finetune of the ligand decoder and pocket encoder; longer training, use when LoRA plateaus."
+      },
+      "epochs": {
+        "type": "int",
+        "default": 30,
+        "min": 1,
+        "max": 500,
+        "displayName": "Epochs",
+        "description": "Training epochs. LoRA typically converges by about 30 to 50; a full finetune may need 100+. Validation runs every 2 epochs, so with 1 epoch it never runs."
+      },
+      "lr": {
+        "type": "float",
+        "default": 0.0001,
+        "displayName": "Learning rate",
+        "description": "Initial learning rate."
+      },
+      "batchCost": {
+        "type": "int",
+        "default": 4,
+        "min": 1,
+        "max": 32,
+        "displayName": "Batch cost",
+        "description": "Per-batch cost budget."
+      },
+      "loraRank": {
+        "type": "int",
+        "default": 16,
+        "min": 1,
+        "max": 128,
+        "displayName": "LoRA rank",
+        "description": "LoRA adapter rank r (finetuneMode lora). Higher = more expressive but more parameters."
+      },
+      "loraAlpha": {
+        "type": "int",
+        "default": 32,
+        "min": 1,
+        "max": 256,
+        "displayName": "LoRA alpha",
+        "description": "LoRA scaling factor alpha (finetuneMode lora). Effective LR multiplier is alpha/r."
+      }
+    },
+    "objective": {
+      "metric": "val/pb_validity",
+      "mode": "max"
+    },
+    "artifact": "model",
+    "plots": [
+      {
+        "type": "curve",
+        "metric": "val/pb_validity"
+      },
+      {
+        "type": "curve",
+        "metric": "train/loss"
+      },
+      {
+        "type": "curve",
+        "metric": "train/lr"
+      },
+      {
+        "type": "distribution",
+        "metric": "val/pb_validity"
+      },
+      {
+        "type": "scatter",
+        "metric": "val/pb_validity",
+        "x": "lr"
+      }
+    ],
+    "predictor": {
+      "class": "predictor.py:FlowrPredictor",
+      "gpuType": "L40S",
+      "memory": "24Gi",
+      "inputs": [
+        {
+          "name": "flowrTask",
+          "type": "dropdown",
+          "options": [
+            "generate",
+            "affinity"
+          ],
+          "default": "generate",
+          "displayName": "Task",
+          "descr": "generate: sample ligands for the pocket. affinity: score every ligand of referenceLigandFile against the pocket (sb-ref only)."
+        },
+        {
+          "name": "inputType",
+          "type": "dropdown",
+          "options": [
+            "sb-ref",
+            "sb-denovo"
+          ],
+          "default": "sb-ref",
+          "displayName": "Input mode",
+          "descr": "sb-ref: protein + reference ligand (defines the pocket). sb-denovo: protein only, the pocket is defined by priorCenter. Ligand-only (lb) generation is not served here."
+        },
+        {
+          "name": "pdbFile",
+          "type": "pdb",
+          "required": true,
+          "displayName": "Protein",
+          "descr": "Protein structure (PDB)."
+        },
+        {
+          "name": "referenceLigandFile",
+          "type": "sdf",
+          "displayName": "Reference ligand (SDF)",
+          "descr": "sb-ref: the reference ligand posed in the pocket (single 3D SDF). affinity: the multi-ligand SDF being scored."
+        },
+        {
+          "name": "priorCenter",
+          "type": "text",
+          "displayName": "Prior center",
+          "descr": "sb-denovo: 'x y z' coordinates inside the binding pocket, in the protein file's frame."
+        },
+        {
+          "name": "priorCenterFile",
+          "type": "file",
+          "extension": [
+            "xyz"
+          ],
+          "displayName": "Prior center file (XYZ)",
+          "descr": "Optional XYZ prior center for fragment_growing under sb-ref."
+        },
+        {
+          "name": "numMolecules",
+          "type": "number",
+          "displayName": "Number of molecules",
+          "descr": "Valid molecules to generate (up to 20 sampling rounds).",
+          "default": 10,
+          "lowerBound": 1,
+          "upperBound": 1000
+        },
+        {
+          "name": "numHeavyAtoms",
+          "type": "number",
+          "displayName": "Heavy atoms (sb-denovo)",
+          "descr": "Size of the pocket-anchor placeholder, which sets FLOWR's ligand size prior in sb-denovo.",
+          "default": 25,
+          "lowerBound": 6,
+          "upperBound": 60
+        },
+        {
+          "name": "conditionalMode",
+          "type": "dropdown",
+          "default": "off",
+          "displayName": "Conditional generation",
+          "options": [
+            "off",
+            "substructure_inpainting",
+            "scaffold_hopping",
+            "scaffold_elaboration",
+            "linker_inpainting",
+            "fragment_inpainting",
+            "core_growing",
+            "interaction_conditional",
+            "fragment_growing"
+          ],
+          "descr": "Constrain generation to the reference ligand (sb-ref only)."
+        },
+        {
+          "name": "substructureAtoms",
+          "type": "text",
+          "displayName": "Substructure atoms",
+          "descr": "substructure_inpainting: 0-based heavy-atom indices of the reference ligand to keep, space separated."
+        },
+        {
+          "name": "growSize",
+          "type": "number",
+          "displayName": "Grow size",
+          "descr": "fragment_growing: atoms to grow.",
+          "default": 10
+        },
+        {
+          "name": "ringSystemIndexing",
+          "type": "number",
+          "displayName": "Ring system index",
+          "descr": "core_growing: which ring system to keep when the ligand has more than one.",
+          "default": 0
+        },
+        {
+          "name": "integrationSteps",
+          "type": "number",
+          "displayName": "Integration steps",
+          "descr": "Flow integration steps.",
+          "default": 100
+        },
+        {
+          "name": "pocketCutoff",
+          "type": "number",
+          "displayName": "Pocket cutoff (A)",
+          "descr": "Residues within this distance of the ligand (or the prior center) form the pocket.",
+          "default": 7
+        },
+        {
+          "name": "diversityNoise",
+          "type": "number",
+          "displayName": "Diversity noise",
+          "descr": "Coordinate noise scale for sampling.",
+          "default": 0.1
+        },
+        {
+          "name": "sampleMolSizes",
+          "type": "boolean",
+          "default": true,
+          "displayName": "Sample molecule sizes",
+          "descr": "Sample ligand sizes from the prior."
+        },
+        {
+          "name": "seed",
+          "type": "number",
+          "displayName": "Seed",
+          "descr": "Random seed; blank for a random one.",
+          "default": 42
+        },
+        {
+          "name": "anisotropicPrior",
+          "type": "boolean",
+          "default": false,
+          "displayName": "Anisotropic prior",
+          "descr": "sb-ref only."
+        },
+        {
+          "name": "refLigandComPrior",
+          "type": "boolean",
+          "default": false,
+          "displayName": "Reference-ligand COM prior",
+          "descr": "sb-ref only."
+        },
+        {
+          "name": "refLigandComNoiseStd",
+          "type": "number",
+          "displayName": "COM noise std",
+          "descr": "With the reference-ligand COM prior.",
+          "default": 0.0,
+          "lowerBound": 0.0,
+          "upperBound": 1.0
+        },
+        {
+          "name": "filterValidUnique",
+          "type": "boolean",
+          "default": true,
+          "displayName": "Keep valid, unique molecules",
+          "descr": "Turn off to inspect raw samples."
+        },
+        {
+          "name": "filterDiversity",
+          "type": "boolean",
+          "default": false,
+          "displayName": "Filter by diversity",
+          "descr": "Drop molecules too similar to ones already kept."
+        },
+        {
+          "name": "diversityThreshold",
+          "type": "number",
+          "displayName": "Diversity threshold",
+          "descr": "Tanimoto threshold for the diversity filter.",
+          "default": 0.9
+        },
+        {
+          "name": "geometryOptimization",
+          "type": "dropdown",
+          "options": [
+            "none",
+            "in-pocket-rdkit",
+            "in-pocket-hs"
+          ],
+          "default": "none",
+          "displayName": "Geometry optimization",
+          "descr": "Refine generated coordinates in the pocket (written to a separate _hs_optimized SDF)."
+        },
+        {
+          "name": "posebustersFilter",
+          "type": "boolean",
+          "default": false,
+          "displayName": "PoseBusters filter",
+          "descr": "Keep only molecules that pass every PoseBusters check in the delivered SDF."
+        },
+        {
+          "name": "interactionRecovery",
+          "type": "boolean",
+          "default": false,
+          "displayName": "Interaction recovery",
+          "descr": "Measure recovery of the reference ligand's interactions (sb-ref only)."
+        },
+        {
+          "name": "filterCondSubstructure",
+          "type": "boolean",
+          "default": false,
+          "displayName": "Filter by conditional substructure",
+          "descr": "With a conditional mode."
+        },
+        {
+          "name": "addHydrogens",
+          "type": "boolean",
+          "default": true,
+          "displayName": "Add hydrogens",
+          "descr": "Add hydrogens to generated molecules."
+        },
+        {
+          "name": "computeInteractions",
+          "type": "boolean",
+          "default": true,
+          "displayName": "Compute interactions",
+          "descr": "With interaction_conditional."
+        }
+      ],
+      "producedOutputs": [
+        {
+          "type": "csv",
+          "name": "predictions",
+          "path": "predictions.csv",
+          "primary": true,
+          "columns": [
+            {
+              "name": "molecule",
+              "type": "string"
+            },
+            {
+              "name": "smiles",
+              "type": "smiles"
+            },
+            {
+              "name": "pic50",
+              "type": "number"
+            },
+            {
+              "name": "pki",
+              "type": "number"
+            },
+            {
+              "name": "pkd",
+              "type": "number"
+            },
+            {
+              "name": "pec50",
+              "type": "number"
+            },
+            {
+              "name": "pdb_filepath",
+              "type": "pdb"
+            }
+          ]
+        },
+        {
+          "type": "pdb",
+          "name": "docked_complexes",
+          "path": "*_DOCKED.pdb",
+          "required": false
+        },
+        {
+          "type": "sdf",
+          "name": "molecules",
+          "path": "*.sdf",
+          "required": false
+        }
+      ]
+    }
+  }
+}
