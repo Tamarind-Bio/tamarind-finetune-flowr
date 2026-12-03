@@ -114,7 +114,12 @@ def strip_hydrogens(stage: str | Path) -> int:
     total = 0
     for pdb in Path(stage).rglob("*.pdb"):
         kept, dropped = [], 0
-        for line in pdb.read_text().splitlines(keepends=True):
+        try:
+            lines = pdb.read_text().splitlines(keepends=True)
+        except UnicodeDecodeError as exc:  # the built-in's bare read_text crashed the run on a file like this
+            print(f"skip {pdb.stem}: PDB is not readable as UTF-8 text ({exc.reason}); left as uploaded", file=sys.stderr)
+            continue
+        for line in lines:
             if line.startswith(("ATOM  ", "HETATM")) and _is_h(line):
                 dropped += 1
                 continue
@@ -230,10 +235,35 @@ def split_complexes(stems: list[Path], data_dir: str | Path) -> tuple[int, int, 
 # ------------------------------------------------------------------------------------------------ 3b. pocket residues
 
 
+def _pocket_residue_ids(pdb: Path, sdf: Path, parser, cutoff: float) -> tuple[list[int], str]:
+    """(residue numbers within `cutoff` A of any ligand atom, "") or ([], why this pair has none). Raises on a file that
+    cannot be read."""
+    import numpy as np
+
+    mol = first_molecule(sdf)
+    if mol is None:
+        return [], "SDF empty or unparsable"
+    if not mol.GetNumAtoms() or not mol.GetNumConformers():
+        return [], "SDF ligand has no atoms or no 3D coordinates"
+    conf = mol.GetConformer()
+    lig_xyz = np.array([[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y, conf.GetAtomPosition(i).z]
+                        for i in range(mol.GetNumAtoms())])
+    struct = parser.get_structure(pdb.stem, str(pdb))
+    ids = []
+    for res in struct.get_residues():
+        for atom in res:
+            if np.linalg.norm(atom.coord - lig_xyz, axis=1).min() <= cutoff:
+                ids.append(res.id[1])
+                break
+    ids = sorted(set(ids))
+    return ids, ("" if ids else "no residues within cutoff")
+
+
 def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
     """Write <stem>.txt (one residue number per line within `cutoff` A of any ligand atom): flowr's preprocessing derives
-    its pair list from these files."""
-    import numpy as np
+    its pair list from these files. A pair that cannot give one (empty or unparsable SDF, a ligand without atoms or
+    coordinates, a PDB Biopython cannot read) is skipped with a message and the others go on, as preprocess does for a
+    complex it cannot process; the built-in's step crashed the job on those."""
     from Bio.PDB import PDBParser
 
     split_dir = Path(split_dir)
@@ -243,23 +273,12 @@ def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
         sdf, txt = split_dir / f"{stem}.sdf", split_dir / f"{stem}.txt"
         if not sdf.exists() or txt.exists():
             continue
-        mol = first_molecule(sdf)
-        if mol is None:
-            print(f"skip {stem}: SDF empty or unparsable", file=sys.stderr)
-            continue
-        conf = mol.GetConformer()
-        lig_xyz = np.array([[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y, conf.GetAtomPosition(i).z]
-                            for i in range(mol.GetNumAtoms())])
-        struct = parser.get_structure(stem, str(pdb))
-        ids = []
-        for res in struct.get_residues():
-            for atom in res:
-                if np.linalg.norm(atom.coord - lig_xyz, axis=1).min() <= cutoff:
-                    ids.append(res.id[1])
-                    break
-        ids = sorted(set(ids))
+        try:
+            ids, why = _pocket_residue_ids(pdb, sdf, parser, cutoff)
+        except Exception as exc:  # noqa: BLE001 - one malformed pair must not end the run
+            ids, why = [], f"{type(exc).__name__}: {exc}"
         if not ids:
-            print(f"skip {stem}: no residues within cutoff", file=sys.stderr)
+            print(f"skip {stem}: {why}", file=sys.stderr)
             continue
         txt.write_text("\n".join(str(i) for i in ids) + "\n")
 

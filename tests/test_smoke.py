@@ -211,6 +211,29 @@ def test_a_pair_with_an_empty_or_recordless_sdf_is_skipped_not_fatal(tmp_path, c
     assert (stage / "cpx01.sdf").read_text() == content, "the skipped file is left as uploaded"
 
 
+ZERO_ATOM_SDF = "zero\n     RDKit          3D\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
+
+
+@pytest.mark.parametrize(("name", "content"), [
+    ("cpx01.sdf", ZERO_ATOM_SDF.encode()),  # a molecule with no atoms: nothing to measure a pocket from
+    ("cpx01.pdb", pdb_text().replace("   3.800", " xxxxxxx", 1).encode()),  # Biopython: invalid coordinate
+    ("cpx01.pdb", b"REMARK 1 \xc5ngstrom\n" + pdb_text().encode()),  # not UTF-8 (the built-in's read_text raised)
+    ("cpx01.pdb", b""),  # Biopython: Empty file
+], ids=["ligand-without-atoms", "bad-pdb-coordinate", "pdb-not-utf8", "empty-pdb"])
+def test_a_malformed_pair_is_skipped_in_the_pocket_step_not_fatal(tmp_path, capsys, name, content):
+    """The built-in's pocket step (under set -e) crashed on a pair like these and so did this port's. Like an unparsable SDF,
+    the pair is skipped with a message that names it, and the other pairs go on to preprocessing."""
+    import flowr_prep
+
+    stage = tmp_path / "stage"
+    flowr_prep.unzip_safe(make_zip(tmp_path / "z.zip", 4), stage)
+    (stage / name).write_bytes(content)
+    flowr_prep.strip_hydrogens(stage)  # the step before it also reads every PDB
+    flowr_prep.pocket_sidecars(stage, 8.0)
+    assert sorted(p.stem for p in stage.glob("*.txt")) == ["cpx00", "cpx02", "cpx03"]
+    assert "skip cpx01:" in capsys.readouterr().err
+
+
 def test_hydrogens_are_stripped_and_unsafe_zips_refused(tmp_path):
     import flowr_prep
 
@@ -262,6 +285,12 @@ def write_inputs(tmp_path: Path) -> tuple[Path, Path]:
     return pdb, sdf
 
 
+def declared_columns() -> list[str]:
+    """The predictions.csv columns config.json promises, for every row of every task."""
+    block = json.loads((ROOT / "config.json").read_text())["finetune"]["predictor"]["producedOutputs"]
+    return [c["name"] for out in block if out["name"] == "predictions" for c in out["columns"]]
+
+
 def test_generate_sb_ref_writes_rows_and_docked_complexes(tmp_path, env):
     weights = trained(tmp_path, env)
     pdb, sdf = write_inputs(tmp_path)
@@ -269,7 +298,9 @@ def test_generate_sb_ref_writes_rows_and_docked_complexes(tmp_path, env):
                    "conditionalMode=scaffold_hopping", "filterCondSubstructure=true")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
     with open(tmp_path / "p.csv") as handle:
-        rows = list(csv.DictReader(handle))
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    assert declared_columns() == list(reader.fieldnames), "the declared columns, in the declared order"
     assert len(rows) == 3 and rows[0]["molecule"] == "mol0" and float(rows[1]["pic50"]) == pytest.approx(6.1)
     assert rows[0]["pdb_filepath"] == "myjob_sample_1_DOCKED.pdb"
     out = tmp_path / "predrun"
@@ -285,8 +316,11 @@ def test_affinity_scores_every_ligand_without_docked_files(tmp_path, env):
     done = predict(tmp_path, env, weights, f"pdbFile={pdb}", f"referenceLigandFile={sdf}", "flowrTask=affinity")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
     with open(tmp_path / "p.csv") as handle:
-        rows = list(csv.DictReader(handle))
-    assert [r["pic50"] for r in rows] == ["7.25", "7.25"] and "pdb_filepath" not in rows[0]
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    # no complexes are minted, but the declared pdb_filepath column is still there, blank
+    assert declared_columns() == list(reader.fieldnames)
+    assert [r["pic50"] for r in rows] == ["7.25", "7.25"] and [r["pdb_filepath"] for r in rows] == ["", ""]
     assert not list((tmp_path / "predrun").glob("*_DOCKED.pdb"))
 
 

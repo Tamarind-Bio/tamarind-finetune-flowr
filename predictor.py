@@ -461,6 +461,10 @@ def predictions_rows(sdf: Path) -> list[dict]:
                     row[tag] = mol.GetProp(tag)
             else:
                 row[tag] = None
+        # pdb_filepath is declared for every row in config.json (after the tags, as the built-in's column order has it):
+        # mint_docked_complexes fills it for generated molecules, and an affinity result (no complexes are minted) leaves it
+        # blank rather than dropping the column.
+        row["pdb_filepath"] = None
         row["_enum_index"] = i
         rows.append(row)
     return rows

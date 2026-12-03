@@ -66,7 +66,7 @@ Inputs: `flowrTask` (`generate` or `affinity`; named `flowrTask` because `task` 
 `diversityThreshold`, `geometryOptimization`, `posebustersFilter`, `interactionRecovery`, `filterCondSubstructure`,
 `addHydrogens`, `computeInteractions`.
 
-Outputs: `predictions.csv` (`molecule, smiles, pic50, pki, pkd, pec50`, plus `pdb_filepath` when generating), the generated
+Outputs: `predictions.csv` (`molecule, smiles, pic50, pki, pkd, pec50, pdb_filepath`; `pdb_filepath` is blank for an affinity result, which mints no complexes), the generated
 3D molecules as `samples_<protein>.sdf` (affinity: `gen_lig_with_aff.sdf`), and one `<JobName>_sample_<i>_DOCKED.pdb` per
 generated molecule (protein + ligand). The files are declared in `config.json` (`finetune.predictor.producedOutputs`).
 A CUDA OOM is retried once at half the batch; "no valid molecule", an unreadable reference ligand and a pocket with too
@@ -85,8 +85,10 @@ few residues are reported as input problems, as in the built-in tool.
 * The predictor's `task` is `flowrTask`; the form's `strainEnergies`, `posebustersCalc` and `chemspaceMaxMols` (chemspace only)
   are not inputs; the interactive viewer inputs are text.
 * The weights come from upstream's public Google Drive folder (below), not from a Tamarind bucket.
-* **A pair whose SDF is empty (zero bytes, or no record RDKit can read) is skipped with a message** that names it, like an
-  unparsable SDF, and the other pairs go on. The built-in tool's pocket step crashed on it (a bare `supplier[0]`), failing the job.
+* **A pair that cannot give a pocket is skipped with a message** that names it, and the other pairs go on: an SDF that is empty
+  (zero bytes, or no record RDKit can read) or unparsable, a ligand with no atoms or coordinates, a PDB that Biopython cannot
+  read or that is not UTF-8. The built-in tool's hydrogen-stripping and pocket steps crashed on these (a bare `supplier[0]`,
+  `GetConformer()`, `get_structure()`, `read_text()`), failing the job; preprocessing already skipped a complex it could not process.
 
 ## Upstream and licences
 
