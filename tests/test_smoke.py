@@ -192,6 +192,25 @@ def test_metadata_labels_are_merged_into_the_sdf_tags(tmp_path):
     assert "<pic50>" in text and "7.5" in text and "<pki>" in text
 
 
+@pytest.mark.parametrize("content", ["", "\n", "not an sdf\n$$$$\n"], ids=["zero-byte", "blank", "no-record"])
+def test_a_pair_with_an_empty_or_recordless_sdf_is_skipped_not_fatal(tmp_path, capsys, content):
+    """RDKit raises OSError on a zero-byte SDF and IndexError on supplier[0] of a recordless one. The built-in's pocket step
+    crashed on both (the wrapper runs under set -e); like an unparsable SDF, the pair is skipped with a message that names
+    it, in the metadata merge and the pocket step alike, and the other pairs go on."""
+    import flowr_prep
+
+    stage = tmp_path / "stage"
+    flowr_prep.unzip_safe(make_zip(tmp_path / "z.zip", 4), stage)
+    (stage / "cpx01.sdf").write_text(content)
+    meta = tmp_path / "meta.csv"
+    meta.write_text("system_id,pIC50\ncpx01,7.5\ncpx02,6.5\n")
+    assert flowr_prep.merge_metadata(meta, stage) == 1, "only cpx02 is patched"
+    flowr_prep.pocket_sidecars(stage, 8.0)
+    assert sorted(p.stem for p in stage.glob("*.txt")) == ["cpx00", "cpx02", "cpx03"]
+    assert capsys.readouterr().err.count("skip cpx01: SDF empty or unparsable") == 2
+    assert (stage / "cpx01.sdf").read_text() == content, "the skipped file is left as uploaded"
+
+
 def test_hydrogens_are_stripped_and_unsafe_zips_refused(tmp_path):
     import flowr_prep
 

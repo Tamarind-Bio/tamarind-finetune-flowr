@@ -85,6 +85,8 @@ few residues are reported as input problems, as in the built-in tool.
 * The predictor's `task` is `flowrTask`; the form's `strainEnergies`, `posebustersCalc` and `chemspaceMaxMols` (chemspace only)
   are not inputs; the interactive viewer inputs are text.
 * The weights come from upstream's public Google Drive folder (below), not from a Tamarind bucket.
+* **A pair whose SDF is empty (zero bytes, or no record RDKit can read) is skipped with a message** that names it, like an
+  unparsable SDF, and the other pairs go on. The built-in tool's pocket step crashed on it (a bare `supplier[0]`), failing the job.
 
 ## Upstream and licences
 

@@ -143,6 +143,24 @@ def check_unique_stems(stems: list[Path]) -> None:
         seen.add(base)
 
 
+def read_sdf(sdf: str | Path) -> list:
+    """Every record of an SDF as an RDKit mol, None for a record RDKit cannot parse (no sanitising, hydrogens kept).
+    A file with no record at all gives [None] for recordless text but an OSError from RDKit for a zero-byte file, and
+    `supplier[0]` raises IndexError on both: here either is a list whose first item is not a molecule ([] or [None])."""
+    from rdkit import Chem
+
+    try:
+        return list(Chem.SDMolSupplier(str(sdf), removeHs=False, sanitize=False))
+    except OSError:
+        return []
+
+
+def first_molecule(sdf: str | Path):
+    """The SDF's first record as an RDKit mol, or None when the file is empty or its first record is unparsable."""
+    mols = read_sdf(sdf)
+    return mols[0] if mols else None
+
+
 def merge_metadata(meta_csv: str | Path, stage: str | Path) -> int:
     """Write system_id + pic50/pki/pkd/pec50 columns into the matching SDFs as tags (RDKit). Returns the files patched."""
     from rdkit import Chem
@@ -164,9 +182,9 @@ def merge_metadata(meta_csv: str | Path, stage: str | Path) -> int:
         labels = by_id.get(sdf.stem)
         if not labels:
             continue
-        mols = list(Chem.SDMolSupplier(str(sdf), removeHs=False, sanitize=False))
+        mols = read_sdf(sdf)
         if not mols or mols[0] is None:
-            print(f"skip {sdf.stem}: SDF unparsable", file=sys.stderr)
+            print(f"skip {sdf.stem}: SDF empty or unparsable", file=sys.stderr)
             continue
         writer = Chem.SDWriter(str(sdf))
         for mol in mols:
@@ -217,7 +235,6 @@ def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
     its pair list from these files."""
     import numpy as np
     from Bio.PDB import PDBParser
-    from rdkit import Chem
 
     split_dir = Path(split_dir)
     parser = PDBParser(QUIET=True)
@@ -226,9 +243,9 @@ def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
         sdf, txt = split_dir / f"{stem}.sdf", split_dir / f"{stem}.txt"
         if not sdf.exists() or txt.exists():
             continue
-        mol = Chem.SDMolSupplier(str(sdf), removeHs=False, sanitize=False)[0]
+        mol = first_molecule(sdf)
         if mol is None:
-            print(f"skip {stem}: SDF unparsable", file=sys.stderr)
+            print(f"skip {stem}: SDF empty or unparsable", file=sys.stderr)
             continue
         conf = mol.GetConformer()
         lig_xyz = np.array([[conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y, conf.GetAtomPosition(i).z]
