@@ -212,49 +212,55 @@ def test_a_pair_with_an_empty_or_recordless_sdf_is_skipped_not_fatal(tmp_path, c
     assert (stage / "cpx01.sdf").read_text() == content, "the skipped file is left as uploaded"
 
 
-def test_an_unusable_last_pair_does_not_leave_the_validation_split_empty(tmp_path, env):
-    """12 pairs validate on cpx11 alone. With its SDF empty the pocket step skips it, no complex is left to validate on, and
-    the built-in's `assert systems` ended the run with eleven usable complexes. The last usable training complex validates."""
-    done = train(tmp_path, env, n_pairs=12, empty_sdf=("cpx11",))
+@pytest.mark.parametrize(("empty_sdf", "extra_env", "val_sidecars"), [
+    (("cpx11",), {}, ["cpx10"]),  # an empty SDF: the pocket step skips it, so it never gets a sidecar
+    ((), {"FAKE_FLOWR_SKIP_NONE": "cpx11"}, ["cpx10", "cpx11"]),  # flowr's preprocessing returns None for it
+    ((), {"FAKE_FLOWR_SKIP_RAISE": "cpx11"}, ["cpx10", "cpx11"]),  # ... or raises
+], ids=["pocket-step", "process_complex-none", "process_complex-raises"])
+def test_an_unusable_last_pair_does_not_leave_the_validation_split_empty(tmp_path, env, empty_sdf, extra_env, val_sidecars):
+    """12 pairs validate on cpx11 alone. Once it is skipped no complex is left to validate on, and the built-in's
+    `assert systems` ended the run with eleven usable complexes. The last complex built from the training split validates."""
+    done = train(tmp_path, {**env, **extra_env}, n_pairs=12, empty_sdf=empty_sdf)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
     assert "moved cpx10 from train to val" in done.stdout
     roles = {json.loads(line)["role"]: json.loads(line)["rows"]
              for line in (tmp_path / "run" / "datasets.jsonl").read_text().splitlines()}
     assert roles == {"train": 10, "validation": 1}, "cpx11 is in neither dataset; cpx10 moved to validation"
-    assert sorted(p.stem for p in (tmp_path / "work" / "data" / "val").glob("*.txt")) == ["cpx10"]
+    assert sorted(p.stem for p in (tmp_path / "work" / "data" / "val").glob("*.txt")) == val_sidecars
 
 
-@pytest.mark.parametrize(("val_names", "train_usable", "val_usable", "expect"), [
-    # both splits have a usable complex: nothing moves
-    (["d"], "abc", "d", (["a", "b", "c"], ["d"])),
-    # the last usable training complex validates; d (skipped) stays listed
-    (["d"], "abc", "", (["a", "b"], ["c", "d"])),
-    # c (last in train) is skipped too, so b moves, not c
-    (["d"], "ab", "", (["a", "c"], ["b", "d"])),
-    # no usable training complex: the first usable validation complex trains
-    (["d", "e"], "", "de", (["a", "b", "c", "d"], ["e"])),
-    # fewer than two usable complexes: nothing to train and validate on
-    (["d"], "a", "", "only 1 of the 4"),
-    (["d"], "", "", "only 0 of the 4"),
-], ids=["both-usable", "val-empty", "last-train-skipped", "train-empty", "one-usable", "none-usable"])
-def test_a_split_without_a_usable_complex_is_given_one(tmp_path, val_names, train_usable, val_usable, expect):
-    """A usable complex has its .txt pocket sidecar. Only a split with none is repaired."""
+@pytest.mark.parametrize(("empty", "val_names", "built", "expect"), [
+    # val built nothing: the last built training complex validates; d (skipped) stays listed
+    ("val", ["d"], "abc", (["a", "b"], ["c", "d"])),
+    # c (last in train) was skipped too, so b moves, not c
+    ("val", ["d"], "ab", (["a", "c"], ["b", "d"])),
+    # train built nothing: the first built validation complex trains
+    ("train", ["d", "e"], "de", (["a", "b", "c", "d"], ["e"])),
+    # the donor would be left empty
+    ("val", ["d"], "a", "has only 1 that could"),
+    ("val", ["d"], "", "has only 0 that could"),
+], ids=["val-empty", "last-train-skipped", "train-empty", "one-built", "none-built"])
+def test_a_split_that_built_nothing_is_given_a_built_complex(tmp_path, empty, val_names, built, expect):
+    """`built` are the complexes of the other split that preprocessing built (its preprocessed_stems.json record)."""
     import flowr_prep
 
     train_names = ["a", "b", "c"]
-    for role, names, usable in (("train", train_names, train_usable), ("val", val_names, val_usable)):
+    donor = "val" if empty == "train" else "train"
+    for role, names in (("train", train_names), ("val", val_names)):
         (tmp_path / role).mkdir()
         for name in names:
-            for suffix in ("pdb", "sdf", *(["txt"] if name in usable else [])):
+            for suffix in ("pdb", "sdf", "txt"):
                 (tmp_path / role / f"{name}.{suffix}").write_text(name)
+    (tmp_path / donor / flowr_prep.BUILT_FILENAME).write_text(json.dumps(list(built)))
     if isinstance(expect, str):
         with pytest.raises(flowr_prep.FlowrInputError, match=expect):
-            flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names)
+            flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names, empty)
         return
-    assert flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names) == expect
+    assert flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names, empty) == expect
     for role, names in zip(("train", "val"), expect):  # the files follow the names
         for name in names:
-            assert (tmp_path / role / f"{name}.sdf").is_file() and not (tmp_path / ("val" if role == "train" else "train") / f"{name}.sdf").exists()
+            assert (tmp_path / role / f"{name}.sdf").is_file()
+            assert not (tmp_path / ("val" if role == "train" else "train") / f"{name}.sdf").exists()
 
 
 ZERO_ATOM_SDF = "zero\n     RDKit          3D\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"

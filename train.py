@@ -222,13 +222,30 @@ def run(hp: dict) -> None:
     cutoff_preprocess = float(_env("pocketCutoff") or 7.0)
     for split in ("train", "val"):
         flowr_prep.pocket_sidecars(data_dir / split, cutoff_txt)
-    train_names, val_names = flowr_prep.rebalance_empty_split(data_dir, train_names, val_names)
     env = _flowr_env(work)
-    for split in ("train", "val"):
-        rc = _run([sys.executable, str(APP / "flowr_prep.py"), "preprocess", str(data_dir / split), str(data_dir), split,
-                   str(cutoff_preprocess)], env)
-        if rc != 0:
-            raise flowr_prep.FlowrInputError(f"preprocessing the {split} split failed (rc={rc}); see the messages above.")
+
+    def preprocess(split: str) -> int:
+        return _run([sys.executable, str(APP / "flowr_prep.py"), "preprocess", str(data_dir / split), str(data_dir), split,
+                     str(cutoff_preprocess)], env)
+
+    def preprocess_splits() -> list[str]:
+        """Preprocess train then val; the splits that built nothing (a failure of any other kind ends the run)."""
+        empty = []
+        for split in ("train", "val"):
+            rc = preprocess(split)
+            if rc == flowr_prep.NO_SYSTEMS_RC:
+                empty.append(split)
+            elif rc != 0:
+                raise flowr_prep.FlowrInputError(f"preprocessing the {split} split failed (rc={rc}); see the messages above.")
+        return empty
+
+    empty = preprocess_splits()
+    if len(empty) == 1:  # the split is fixed by file order: one that every skip emptied gets a complex of the other split
+        train_names, val_names = flowr_prep.rebalance_empty_split(data_dir, train_names, val_names, empty[0])
+        empty = preprocess_splits()
+    if empty:
+        raise flowr_prep.FlowrInputError(
+            f"preprocessing built no system for the {' and '.join(empty)} split; see the messages above.")
     # build_dm requires train.smol, val.smol AND test.smol; only train and val are built, so val is copied as test.
     shutil.copy(data_dir / "val.smol", data_dir / "test.smol")
     flowr_prep.data_statistics(data_dir)

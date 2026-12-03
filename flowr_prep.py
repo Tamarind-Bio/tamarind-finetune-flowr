@@ -30,6 +30,14 @@ class FlowrInputError(ValueError):
     """A user input the tool cannot train on; the message is shown as is."""
 
 
+class NoSystemsError(FlowrInputError):
+    """No complex of a split could be preprocessed (every one was skipped or none had a pocket sidecar)."""
+
+
+#: Exit status of `flowr_prep.py preprocess` for NoSystemsError, so train.py can tell it from a failure.
+NO_SYSTEMS_RC = 3
+
+
 # ------------------------------------------------------------------------------------------------ 1. unzip
 
 
@@ -283,30 +291,30 @@ def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
         txt.write_text("\n".join(str(i) for i in ids) + "\n")
 
 
-def rebalance_empty_split(data_dir: str | Path, train_names: list[str], val_names: list[str]) -> tuple[list[str], list[str]]:
-    """Give a split the pocket step left with no usable complex one from the other split. Returns the updated name lists.
+def rebalance_empty_split(data_dir: str | Path, train_names: list[str], val_names: list[str],
+                          empty: str) -> tuple[list[str], list[str]]:
+    """Give the split `empty` ("train" or "val"), which preprocessing could build nothing from, one complex of the other
+    split that it did build. Returns the updated name lists; the caller preprocesses both splits again.
 
     The 90/10 split is fixed by file order before anything is read, so with 5 to 19 pairs the single validation complex
-    (or, with few pairs, every training complex) can be one the pocket step skips; flowr's preprocessing then has nothing
-    to build for that split and the built-in's `assert systems` ends the run (run-flowr-finetune.sh:343) with usable
-    complexes left over. The split is only repaired when a split has NO usable complex (a run the built-in finished is
-    untouched): the last usable training complex becomes the validation one (the last files validate), or the first usable
-    validation complex becomes the training one. A usable complex has its <stem>.txt sidecar."""
+    (or, with few pairs, every training complex) can be one that is skipped, in the pocket step or in flowr's own
+    preprocessing; the built-in's `assert systems` then ended the run with usable complexes left over
+    (run-flowr-finetune.sh:343). Only an EMPTY split is repaired, so a run the built-in finished keeps its split: the last
+    built training complex becomes the validation one (the last files validate), or the first built validation complex
+    becomes the training one."""
     data_dir = Path(data_dir)
-    usable = {role: [n for n in names if (data_dir / role / f"{n}.txt").exists()]
-              for role, names in (("train", train_names), ("val", val_names))}
-    total = len(usable["train"]) + len(usable["val"])
-    if usable["train"] and usable["val"]:
-        return train_names, val_names
-    if total < 2:
+    donor = "train" if empty == "val" else "val"
+    built = built_stems(data_dir / donor) or set()
+    usable = [n for n in (train_names if donor == "train" else val_names) if n in built]
+    if len(usable) < 2:
         raise FlowrInputError(
-            f"only {total} of the {len(train_names) + len(val_names)} complexes could be used (the messages above say why "
-            "the others were skipped); FLOWR needs at least two, one to train on and one to validate on.")
-    empty, donor = ("val", "train") if not usable["val"] else ("train", "val")
-    moved = usable[donor][-1] if empty == "val" else usable[donor][0]
+            f"no complex of the {empty} split could be processed, and the {donor} split has only {len(usable)} that could "
+            "(the messages above say why the others were skipped); FLOWR needs at least one complex to train on and one "
+            "to validate on.")
+    moved = usable[-1] if empty == "val" else usable[0]
     for suffix in ("pdb", "sdf", "txt"):
         shutil.move(str(data_dir / donor / f"{moved}.{suffix}"), str(data_dir / empty / f"{moved}.{suffix}"))
-    print(f"=== [flowr-finetune] no complex of the {empty} split could be used (skipped above); "
+    print(f"=== [flowr-finetune] no complex of the {empty} split could be processed (skipped above); "
           f"moved {moved} from {donor} to {empty} ===", flush=True)
     if empty == "val":
         return [n for n in train_names if n != moved], [moved, *val_names]
@@ -343,7 +351,7 @@ def preprocess(split_dir: str | Path, save_dir: str | Path, split: str, cutoff: 
         except Exception as exc:  # noqa: BLE001 - one bad complex must not end the run
             print(f"skip {stem}: {type(exc).__name__}: {exc}", file=sys.stderr)
     if not systems:
-        raise FlowrInputError(f"no systems built for split={split}: none of the complexes could be processed")
+        raise NoSystemsError(f"no systems built for split={split}: none of the complexes could be processed")
 
     class _Args:
         save_path = str(save_dir)
@@ -387,6 +395,9 @@ def main(argv: list[str]) -> int:
         else:
             print(f"unknown step {step!r}", file=sys.stderr)
             return 2
+    except NoSystemsError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return NO_SYSTEMS_RC
     except FlowrInputError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
