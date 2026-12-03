@@ -283,6 +283,36 @@ def pocket_sidecars(split_dir: str | Path, cutoff: float) -> None:
         txt.write_text("\n".join(str(i) for i in ids) + "\n")
 
 
+def rebalance_empty_split(data_dir: str | Path, train_names: list[str], val_names: list[str]) -> tuple[list[str], list[str]]:
+    """Give a split the pocket step left with no usable complex one from the other split. Returns the updated name lists.
+
+    The 90/10 split is fixed by file order before anything is read, so with 5 to 19 pairs the single validation complex
+    (or, with few pairs, every training complex) can be one the pocket step skips; flowr's preprocessing then has nothing
+    to build for that split and the built-in's `assert systems` ends the run (run-flowr-finetune.sh:343) with usable
+    complexes left over. The split is only repaired when a split has NO usable complex (a run the built-in finished is
+    untouched): the last usable training complex becomes the validation one (the last files validate), or the first usable
+    validation complex becomes the training one. A usable complex has its <stem>.txt sidecar."""
+    data_dir = Path(data_dir)
+    usable = {role: [n for n in names if (data_dir / role / f"{n}.txt").exists()]
+              for role, names in (("train", train_names), ("val", val_names))}
+    total = len(usable["train"]) + len(usable["val"])
+    if usable["train"] and usable["val"]:
+        return train_names, val_names
+    if total < 2:
+        raise FlowrInputError(
+            f"only {total} of the {len(train_names) + len(val_names)} complexes could be used (the messages above say why "
+            "the others were skipped); FLOWR needs at least two, one to train on and one to validate on.")
+    empty, donor = ("val", "train") if not usable["val"] else ("train", "val")
+    moved = usable[donor][-1] if empty == "val" else usable[donor][0]
+    for suffix in ("pdb", "sdf", "txt"):
+        shutil.move(str(data_dir / donor / f"{moved}.{suffix}"), str(data_dir / empty / f"{moved}.{suffix}"))
+    print(f"=== [flowr-finetune] no complex of the {empty} split could be used (skipped above); "
+          f"moved {moved} from {donor} to {empty} ===", flush=True)
+    if empty == "val":
+        return [n for n in train_names if n != moved], [moved, *val_names]
+    return [*train_names, moved], [n for n in val_names if n != moved]
+
+
 # ------------------------------------------------------------------------------------------------ 4. .smol
 
 

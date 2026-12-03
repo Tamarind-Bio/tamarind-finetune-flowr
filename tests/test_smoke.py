@@ -54,12 +54,13 @@ def sdf_text(name: str, offset: float = 0.0) -> str:
     return SDF.format(name=name, x=8.0 + offset, x2=9.5 + offset, y=1.5, y2=2.7, z=0.0)
 
 
-def make_zip(path: Path, n_pairs: int, upper: bool = False) -> Path:
+def make_zip(path: Path, n_pairs: int, upper: bool = False, empty_sdf: tuple[str, ...] = ()) -> Path:
     with zipfile.ZipFile(path, "w") as archive:
         for i in range(n_pairs):
             stem = f"cpx{i:02d}"
             archive.writestr(f"data/{stem}.{'PDB' if upper and i == 0 else 'pdb'}", pdb_text())
-            archive.writestr(f"data/{stem}.{'SDF' if upper and i == 0 else 'sdf'}", sdf_text(stem, i * 0.01))
+            archive.writestr(f"data/{stem}.{'SDF' if upper and i == 0 else 'sdf'}",
+                             "" if stem in empty_sdf else sdf_text(stem, i * 0.01))
     return path
 
 
@@ -82,9 +83,9 @@ def env(tmp_path):
     }
 
 
-def train(tmp_path: Path, env: dict, n_pairs: int = 12, **settings) -> subprocess.CompletedProcess:
+def train(tmp_path: Path, env: dict, n_pairs: int = 12, empty_sdf: tuple[str, ...] = (), **settings) -> subprocess.CompletedProcess:
     run_env = {**env, "TAMARIND_RUN_DIR": str(tmp_path / "run"),
-               "trainingDataFile": str(make_zip(tmp_path / "train.zip", n_pairs, upper=True)),
+               "trainingDataFile": str(make_zip(tmp_path / "train.zip", n_pairs, upper=True, empty_sdf=empty_sdf)),
                "epochs": "6", **{k: str(v) for k, v in settings.items()}}
     return _run([sys.executable, "train.py"], env=run_env)
 
@@ -209,6 +210,51 @@ def test_a_pair_with_an_empty_or_recordless_sdf_is_skipped_not_fatal(tmp_path, c
     assert sorted(p.stem for p in stage.glob("*.txt")) == ["cpx00", "cpx02", "cpx03"]
     assert capsys.readouterr().err.count("skip cpx01: SDF empty or unparsable") == 2
     assert (stage / "cpx01.sdf").read_text() == content, "the skipped file is left as uploaded"
+
+
+def test_an_unusable_last_pair_does_not_leave_the_validation_split_empty(tmp_path, env):
+    """12 pairs validate on cpx11 alone. With its SDF empty the pocket step skips it, no complex is left to validate on, and
+    the built-in's `assert systems` ended the run with eleven usable complexes. The last usable training complex validates."""
+    done = train(tmp_path, env, n_pairs=12, empty_sdf=("cpx11",))
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert "moved cpx10 from train to val" in done.stdout
+    roles = {json.loads(line)["role"]: json.loads(line)["rows"]
+             for line in (tmp_path / "run" / "datasets.jsonl").read_text().splitlines()}
+    assert roles == {"train": 10, "validation": 1}, "cpx11 is in neither dataset; cpx10 moved to validation"
+    assert sorted(p.stem for p in (tmp_path / "work" / "data" / "val").glob("*.txt")) == ["cpx10"]
+
+
+@pytest.mark.parametrize(("val_names", "train_usable", "val_usable", "expect"), [
+    # both splits have a usable complex: nothing moves
+    (["d"], "abc", "d", (["a", "b", "c"], ["d"])),
+    # the last usable training complex validates; d (skipped) stays listed
+    (["d"], "abc", "", (["a", "b"], ["c", "d"])),
+    # c (last in train) is skipped too, so b moves, not c
+    (["d"], "ab", "", (["a", "c"], ["b", "d"])),
+    # no usable training complex: the first usable validation complex trains
+    (["d", "e"], "", "de", (["a", "b", "c", "d"], ["e"])),
+    # fewer than two usable complexes: nothing to train and validate on
+    (["d"], "a", "", "only 1 of the 4"),
+    (["d"], "", "", "only 0 of the 4"),
+], ids=["both-usable", "val-empty", "last-train-skipped", "train-empty", "one-usable", "none-usable"])
+def test_a_split_without_a_usable_complex_is_given_one(tmp_path, val_names, train_usable, val_usable, expect):
+    """A usable complex has its .txt pocket sidecar. Only a split with none is repaired."""
+    import flowr_prep
+
+    train_names = ["a", "b", "c"]
+    for role, names, usable in (("train", train_names, train_usable), ("val", val_names, val_usable)):
+        (tmp_path / role).mkdir()
+        for name in names:
+            for suffix in ("pdb", "sdf", *(["txt"] if name in usable else [])):
+                (tmp_path / role / f"{name}.{suffix}").write_text(name)
+    if isinstance(expect, str):
+        with pytest.raises(flowr_prep.FlowrInputError, match=expect):
+            flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names)
+        return
+    assert flowr_prep.rebalance_empty_split(tmp_path, train_names, val_names) == expect
+    for role, names in zip(("train", "val"), expect):  # the files follow the names
+        for name in names:
+            assert (tmp_path / role / f"{name}.sdf").is_file() and not (tmp_path / ("val" if role == "train" else "train") / f"{name}.sdf").exists()
 
 
 ZERO_ATOM_SDF = "zero\n     RDKit          3D\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"

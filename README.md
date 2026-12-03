@@ -89,6 +89,11 @@ few residues are reported as input problems, as in the built-in tool.
   (zero bytes, or no record RDKit can read) or unparsable, a ligand with no atoms or coordinates, a PDB that Biopython cannot
   read or that is not UTF-8. The built-in tool's hydrogen-stripping and pocket steps crashed on these (a bare `supplier[0]`,
   `GetConformer()`, `get_structure()`, `read_text()`), failing the job; preprocessing already skipped a complex it could not process.
+* **A split left with no usable complex is given one.** The 90/10 split is fixed by file order before anything is read, so with
+  5 to 19 pairs the single validation complex can be one that is skipped; the built-in tool then stopped at `assert systems`
+  with usable complexes left over. Here the last usable training complex validates instead (or, if every training complex was
+  skipped, the first usable validation complex trains), with a message. A split that has a usable complex is never touched, so a
+  run the built-in tool finished keeps its split; fewer than two usable complexes is refused with a message.
 
 ## Upstream and licences
 

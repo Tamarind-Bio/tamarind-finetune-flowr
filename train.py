@@ -222,6 +222,7 @@ def run(hp: dict) -> None:
     cutoff_preprocess = float(_env("pocketCutoff") or 7.0)
     for split in ("train", "val"):
         flowr_prep.pocket_sidecars(data_dir / split, cutoff_txt)
+    train_names, val_names = flowr_prep.rebalance_empty_split(data_dir, train_names, val_names)
     env = _flowr_env(work)
     for split in ("train", "val"):
         rc = _run([sys.executable, str(APP / "flowr_prep.py"), "preprocess", str(data_dir / split), str(data_dir), split,
