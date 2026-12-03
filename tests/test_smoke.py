@@ -310,6 +310,36 @@ def test_the_split_is_sorted_and_the_last_files_validate(tmp_path):
     assert (n_train, n_val) == (23, 2) and val_names == ["cpx23", "cpx24"] and train_names[0] == "cpx00"
 
 
+@pytest.mark.parametrize("pairs", [
+    (("a", "x"), ("b", "x"), ("c", "x-1"), ("d", "z")),  # review round 7: the second x took the name of the stem called x-1
+    (("a", "x-1"), ("b", "x"), ("c", "x"), ("d", "x")),  # the suffixed stem comes first
+    (("a", "x"), ("b", "x"), ("c", "x"), ("d", "x")),  # plain duplicates keep their -1, -2 suffixes
+])
+def test_duplicate_stems_never_overwrite_another_pair(tmp_path, pairs):
+    import flowr_prep
+
+    stems = []
+    for directory, name in pairs:
+        stem = tmp_path / "in" / directory / name
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        Path(f"{stem}.pdb").write_text(f"{directory}/{name}")
+        Path(f"{stem}.sdf").write_text(f"{directory}/{name}")
+        stems.append(stem)
+    _, _, train_names, val_names = flowr_prep.split_complexes(stems, tmp_path / "data")
+    assert len(set(train_names + val_names)) == len(pairs), "two pairs were given the same file name"
+    copied = sorted(p.read_text() for p in (tmp_path / "data").rglob("*.pdb"))
+    assert copied == sorted(f"{directory}/{name}" for directory, name in pairs), "a copy overwrote another pair"
+
+
+@pytest.mark.parametrize("value, expected", [(0, "0"), ("0", "0"), (11, "11"), ("11", "11")])
+def test_an_explicit_seed_reaches_flowr_including_zero(value, expected):
+    """review round 7: a numeric 0 in inputs.json was read as 'no seed' and replaced by a random one."""
+    import predictor
+
+    args = predictor.extra_args("sb-ref", {"seed": value}, [])
+    assert args[args.index("--seed") + 1] == expected
+
+
 # ---- the predictor ------------------------------------------------------------------------------------------
 
 

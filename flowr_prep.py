@@ -224,14 +224,22 @@ def split_complexes(stems: list[Path], data_dir: str | Path) -> tuple[int, int, 
     n_pairs = len(stems)
     n_val = max(1, n_pairs // 10)
     n_train = n_pairs - n_val
-    seen: dict[str, int] = {}
+    # Every name is allocated against ALL names taken so far, raw stems included: a stem that is itself called "x-1" must not
+    # be overwritten by the second "x".
+    taken = {stem.name for stem in stems}
+    next_suffix: dict[str, int] = {}  # where each raw name's search for a free "-<n>" resumes
     train_names: list[str] = []
     val_names: list[str] = []
+    allocated: set[str] = set()
     for i, stem in enumerate(stems):
-        raw = stem.name
-        count = seen.get(raw, 0)
-        base = f"{raw}-{count}" if count > 0 else raw
-        seen[raw] = count + 1
+        base = raw = stem.name
+        if raw in allocated:
+            suffix = next_suffix.get(raw, 1)
+            while f"{raw}-{suffix}" in allocated or f"{raw}-{suffix}" in taken:
+                suffix += 1
+            base = f"{raw}-{suffix}"
+            next_suffix[raw] = suffix + 1
+        allocated.add(base)
         target = "train" if i < n_train else "val"
         shutil.copy(f"{stem}.pdb", data_dir / target / f"{base}.pdb")
         shutil.copy(f"{stem}.sdf", data_dir / target / f"{base}.sdf")

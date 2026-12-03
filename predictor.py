@@ -287,7 +287,8 @@ def extra_args(input_type: str, inputs: dict, cond: list[str]) -> list[str]:
     args: list[str] = []
     if _truthy(_input(inputs, "sampleMolSizes", True)):
         args.append("--sample_mol_sizes")
-    seed = str(_input(inputs, "seed", "") or "").strip()
+    # `_input` already turns a missing or blank value into "": a numeric 0 is a real seed and must not become one.
+    seed = str(_input(inputs, "seed", "")).strip()
     if seed.lower() in ("", "none", "null"):
         seed = str(random.randint(0, 2**31 - 2))
     print(f"flowr seed: {seed}", flush=True)
