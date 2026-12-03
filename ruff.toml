@@ -1,0 +1,3 @@
+# The vendored files are kept byte-for-byte as in the built-in tool (see their headers); lint only this repo's own code.
+line-length = 120
+extend-exclude = ["docked_pdb.py", "flowr_select_checkpoint.py"]
