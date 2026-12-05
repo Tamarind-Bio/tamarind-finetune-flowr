@@ -258,6 +258,7 @@ def run(hp: dict) -> None:
     tm_track.log_dataset_safe(_dataset_rows(data_dir / "val", val_kept), "validation",
                               name="validation complexes (last by name)")
 
+    tm.base_model("FLOWR.root")  # BASE_CKPT (flowr_root.ckpt) is the only checkpoint in the image, LoRA or full
     log = work / "finetune.log"
     rc = _run([sys.executable, "-m", "flowr.finetune", *train_args(hp, data_dir, save_dir)], env, log=log)
     if rc != 0:
