@@ -37,7 +37,7 @@ ENV PATH=/opt/miniforge3/envs/flowr_root/bin:$PATH \
 # gdown fetches the public Google Drive weights; the SDK is the pinned commit of the public repo.
 # numpy is held at the env's 1.26.4 and pyarrow at 18.1.0: the latest pyarrow wheels need NumPy 2 and break pandas against this env.
 RUN pip install numpy==1.26.4 pyarrow==18.1.0 mlflow==3.18.0 gdown==6.5.2 \
-    https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz
+    https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz
 ENV MLFLOW_ALLOW_FILE_STORE=true
 
 # The edits the built-in wrapper made to the upstream source at every job, applied once; a missing anchor fails the build.

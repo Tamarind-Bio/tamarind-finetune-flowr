@@ -110,7 +110,7 @@ prints the sha256 to record. **No licence is stated for the weights** (the READM
 
 ```bash
 uv run --python 3.12 --with pytest --with rdkit --with biopython --with numpy \
-  --with https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
+  --with https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz \
   pytest tests -q
 ```
 
