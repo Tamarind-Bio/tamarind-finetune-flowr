@@ -14,7 +14,8 @@
         "zip"
       ],
       "required": true,
-      "descr": "Zip of paired protein .pdb and ligand .sdf files with matching names (e.g. 1abc.pdb + 1abc.sdf). At least 4 pairs are needed; the last 10% by file name (at least one) validate. Affinity labels are read from SDF tags (pic50/pki/pkd/pec50) or an optional metadata.csv."
+      "descr": "Zip of paired protein .pdb and ligand .sdf files with matching names (e.g. 1abc.pdb + 1abc.sdf). At least 4 pairs are needed; the last 10% by file name (at least one) validate. Affinity labels are read from SDF tags (pic50/pki/pkd/pec50) or an optional metadata.csv.",
+      "example": "flowr-finetune-example.zip"
     },
     {
       "name": "metadataFile",
